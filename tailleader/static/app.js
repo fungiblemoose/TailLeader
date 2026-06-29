@@ -372,16 +372,37 @@ function renderRecent(rows) {
     const t = new Date(r.observed_at * 1000).toLocaleString();
     const tail = r.tail || r.registration || '';
     const trimmed = tail.trim().toUpperCase();
-    const isTail = /^N[0-9A-Z]+$|^[A-Z]{2}-?[A-Z0-9]+$/i.test(trimmed);
-    // Link to live map page for recent sightings
-    const url = tail ? `https://www.flightradar24.com/${trimmed.toLowerCase()}` : '';
-    tr.innerHTML = `
-      <td>${t}</td>
-      <td>${r.hex}</td>
-      <td>${tail ? `<a href='${url}' target='_blank' rel='noopener'>${tail}</a>` : ''}</td>
-      <td>${r.rssi ?? ''}</td>
-      <td>${r.lat ?? ''}</td>
-      <td>${r.lon ?? ''}</td>`;
+    // Link to live map page for recent sightings.
+    // All feed-derived values below are inserted via textContent (or as element
+    // properties) to prevent stored DOM-XSS from spoofed registration/tail data.
+    const url = tail ? `https://www.flightradar24.com/${encodeURIComponent(trimmed.toLowerCase())}` : '';
+
+    const tdTime = document.createElement('td');
+    tdTime.textContent = t;
+
+    const tdHex = document.createElement('td');
+    tdHex.textContent = r.hex ?? '';
+
+    const tdTail = document.createElement('td');
+    if (tail) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = tail;
+      tdTail.appendChild(a);
+    }
+
+    const tdRssi = document.createElement('td');
+    tdRssi.textContent = r.rssi ?? '';
+
+    const tdLat = document.createElement('td');
+    tdLat.textContent = r.lat ?? '';
+
+    const tdLon = document.createElement('td');
+    tdLon.textContent = r.lon ?? '';
+
+    tr.append(tdTime, tdHex, tdTail, tdRssi, tdLat, tdLon);
     tbody.appendChild(tr);
   }
 }

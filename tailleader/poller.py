@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 import httpx
 import yaml
@@ -15,11 +16,19 @@ seen_aircraft = {}
 
 logger = logging.getLogger(__name__)
 
+# Allowlist charset for registrations/callsigns: ICAO regs and ADS-B callsigns
+# only ever contain letters, digits and hyphens. Anything else (markup, control
+# chars) is stripped on ingest so spoofed feed data can't be persisted.
+_REG_DISALLOWED = re.compile(r"[^A-Z0-9-]")
+
+
 def normalize_registration(reg: Optional[str]) -> Optional[str]:
     """Extract and normalize flight/callsign from the registration field."""
     if not reg:
         return None
     s = reg.strip().upper()
+    # Constrain to the allowlist charset before storing/using the value.
+    s = _REG_DISALLOWED.sub("", s)
     # Keep registration as-is (e.g., AAL1945, DAL895)
     # Filter out very short/invalid callsigns
     if len(s) >= 2:
