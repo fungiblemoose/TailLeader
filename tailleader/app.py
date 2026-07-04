@@ -1,8 +1,9 @@
 import asyncio
 import hmac
 import os
+import time
 import yaml
-from fastapi import FastAPI, Query, Request, HTTPException
+from fastapi import FastAPI, Query, Request, HTTPException, Depends
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .db import ensure_db, top_registrations, recent_events, day_records
@@ -64,6 +65,48 @@ def _require_system_controls_access(request: Request):
 SYSTEM_CONTROLS_ENABLED = _system_controls_enabled()
 SYSTEM_CONTROLS_KEY = _system_controls_key()
 
+
+# --- Protections for heavy, unauthenticated "all" report endpoints ---
+# These run full-table scans over the events/registry tables. Cap the number of
+# rows returned and cache results for a short window so anonymous callers can't
+# cheaply spam them and pin the Pi's CPU/disk.
+ALL_REPORT_MAX_ROWS = 1000
+_REPORT_CACHE_TTL = 30.0  # seconds
+_report_cache: dict = {}
+
+
+def _report_cache_get(key):
+    entry = _report_cache.get(key)
+    if entry is None:
+        return None
+    ts, value = entry
+    if time.monotonic() - ts > _REPORT_CACHE_TTL:
+        _report_cache.pop(key, None)
+        return None
+    return value
+
+
+def _report_cache_set(key, value):
+    _report_cache[key] = (time.monotonic(), value)
+
+
+# Backfills are heavy maintenance jobs. Only allow one to run at a time so they
+# can't be triggered concurrently and exhaust the box.
+_backfill_lock = asyncio.Lock()
+
+
+async def _backfill_guard():
+    """FastAPI dependency: single-flight guard for backfill endpoints.
+
+    Holds the lock for the lifetime of the request and releases it afterward,
+    so only one backfill can run at any moment.
+    """
+    if _backfill_lock.locked():
+        raise HTTPException(status_code=409, detail="A backfill job is already running")
+    async with _backfill_lock:
+        yield
+
+
 @app.on_event("startup")
 async def startup():
     await ensure_db(db_path)
@@ -77,9 +120,18 @@ async def api_top(window: str = Query("24h", pattern="^(24h|30d|all)$"), limit: 
     return await top_registrations(db_path, window, limit)
 
 @app.get("/api/all_registrations")
-async def api_all_registrations(window: str = Query("all", pattern="^(24h|30d|all)$")):
+async def api_all_registrations(
+    window: str = Query("all", pattern="^(24h|30d|all)$"),
+    limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS),
+):
     """Return all registrations for a given time window, ranked by frequency"""
     import aiosqlite
+
+    cache_key = ("all_registrations", window, limit)
+    cached = _report_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
     async with aiosqlite.connect(db_path) as db:
         if window == "24h":
             import time
@@ -89,9 +141,9 @@ async def api_all_registrations(window: str = Query("all", pattern="^(24h|30d|al
                 "FROM events e "
                 "JOIN aircraft_registry ar ON e.hex = ar.hex "
                 "WHERE e.observed_at >= ? AND ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC"
+                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q, (since,)) as cur:
+            async with db.execute(q, (since, limit)) as cur:
                 rows = await cur.fetchall()
         elif window == "30d":
             import time
@@ -101,9 +153,9 @@ async def api_all_registrations(window: str = Query("all", pattern="^(24h|30d|al
                 "FROM events e "
                 "JOIN aircraft_registry ar ON e.hex = ar.hex "
                 "WHERE e.observed_at >= ? AND ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC"
+                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q, (since,)) as cur:
+            async with db.execute(q, (since, limit)) as cur:
                 rows = await cur.fetchall()
         else:  # all
             q = (
@@ -111,21 +163,28 @@ async def api_all_registrations(window: str = Query("all", pattern="^(24h|30d|al
                 "FROM events e "
                 "JOIN aircraft_registry ar ON e.hex = ar.hex "
                 "WHERE ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC"
+                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q) as cur:
+            async with db.execute(q, (limit,)) as cur:
                 rows = await cur.fetchall()
 
-        return [dict(rank=i+1, registration=tail, count=c, normalized_type=ntype) for i, (tail, c, ntype) in enumerate(rows)]
+        result = [dict(rank=i+1, registration=tail, count=c, normalized_type=ntype) for i, (tail, c, ntype) in enumerate(rows)]
+        _report_cache_set(cache_key, result)
+        return result
 
 @app.get("/api/all_aircraft_types")
-async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$"), source: str = Query("events", pattern="^(events|registry)$")):
+async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$"), source: str = Query("events", pattern="^(events|registry)$"), limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS)):
     """Return aircraft types ranked by frequency, with normalized type names"""
     import aiosqlite
     import time
     from collections import defaultdict
     from .aircraft_type_normalizer import normalize_aircraft_type
-    
+
+    cache_key = ("all_aircraft_types", window, source, limit)
+    cached = _report_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
     async with aiosqlite.connect(db_path) as db:
         # Fetch raw manufacturer, aircraft_type, icao_type for normalization
         if source == "registry":
@@ -177,13 +236,19 @@ async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|a
             if normalized and normalized != "Unknown":
                 type_counts[normalized] += count
         
-        # Sort by count descending and assign ranks
-        sorted_types = sorted(type_counts.items(), key=lambda x: x[1], reverse=True)
-        return [dict(rank=i+1, aircraft_type=type_name, count=count) for i, (type_name, count) in enumerate(sorted_types)]
+        # Sort by count descending, clamp to a max, and assign ranks
+        sorted_types = sorted(type_counts.items(), key=lambda x: x[1], reverse=True)[:limit]
+        result = [dict(rank=i+1, aircraft_type=type_name, count=count) for i, (type_name, count) in enumerate(sorted_types)]
+        _report_cache_set(cache_key, result)
+        return result
 
 
 @app.post("/api/backfill_types")
-async def api_backfill_types(limit: int = 500):
+async def api_backfill_types(
+    limit: int = Query(500, ge=1, le=5000),
+    _auth: None = Depends(_require_system_controls_access),
+    _guard: None = Depends(_backfill_guard),
+):
     """Backfill aircraft type/manufacturer/icao_type for cached registrations.
     Processes up to `limit` entries missing type info.
     """
@@ -219,7 +284,11 @@ async def api_backfill_types(limit: int = 500):
     return {"status": "ok", "processed": processed, "remaining": max(0, remaining - processed)}
 
 @app.post("/api/backfill_types_local")
-async def api_backfill_types_local(limit: int = 10000):
+async def api_backfill_types_local(
+    limit: int = Query(10000, ge=1, le=100000),
+    _auth: None = Depends(_require_system_controls_access),
+    _guard: None = Depends(_backfill_guard),
+):
     """Backfill aircraft type/manufacturer/icao_type using local CSV database.
     Scans the local aircraft-db.csv (misnamed .zip) and updates missing entries.
     """
@@ -271,7 +340,11 @@ async def api_backfill_types_local(limit: int = 10000):
     return {"status": "ok", "processed": processed, "remaining": remaining}
 
 @app.post("/api/backfill_normalized")
-async def api_backfill_normalized(limit: int = 10000):
+async def api_backfill_normalized(
+    limit: int = Query(10000, ge=1, le=100000),
+    _auth: None = Depends(_require_system_controls_access),
+    _guard: None = Depends(_backfill_guard),
+):
     """Backfill normalized_type column for existing aircraft registry entries.
     Processes up to `limit` entries missing normalized type.
     """
@@ -314,11 +387,16 @@ async def api_backfill_normalized(limit: int = 10000):
     return {"status": "ok", "processed": processed, "remaining": max(0, remaining - processed)}
 
 @app.get("/api/all_aircraft_types")
-async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$")):
+async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$"), limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS)):
     """Return all aircraft types for a given time window, ranked by frequency"""
     import aiosqlite
     import time
-    
+
+    cache_key = ("all_aircraft_types_v2", window, limit)
+    cached = _report_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
     async with aiosqlite.connect(db_path) as db:
         if window == "24h":
             since = int(time.time()) - 24 * 3600
@@ -337,9 +415,9 @@ async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|a
                 "WHERE e.observed_at >= ? "
                 "GROUP BY type_display "
                 "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC"
+                "ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q, (since,)) as cur:
+            async with db.execute(q, (since, limit)) as cur:
                 rows = await cur.fetchall()
         elif window == "30d":
             since = int(time.time()) - 30 * 24 * 3600
@@ -358,9 +436,9 @@ async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|a
                 "WHERE e.observed_at >= ? "
                 "GROUP BY type_display "
                 "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC"
+                "ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q, (since,)) as cur:
+            async with db.execute(q, (since, limit)) as cur:
                 rows = await cur.fetchall()
         else:  # all
             q = (
@@ -377,12 +455,14 @@ async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|a
                 "JOIN aircraft_registry ar ON e.hex = ar.hex "
                 "GROUP BY type_display "
                 "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC"
+                "ORDER BY c DESC LIMIT ?"
             )
-            async with db.execute(q) as cur:
+            async with db.execute(q, (limit,)) as cur:
                 rows = await cur.fetchall()
-        
-        return [dict(rank=i+1, aircraft_type=type_display, count=c) for i, (type_display, c) in enumerate(rows)]
+
+        result = [dict(rank=i+1, aircraft_type=type_display, count=c) for i, (type_display, c) in enumerate(rows)]
+        _report_cache_set(cache_key, result)
+        return result
 
 @app.get("/api/recent")
 async def api_recent(limit: int = 50):
