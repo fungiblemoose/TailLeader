@@ -1,677 +1,83 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#3b82f6" />
-    <link rel="manifest" href="/static/manifest.json" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="TailLeader" />
-    <link rel="apple-touch-icon" sizes="152x152" href="/static/icons/icon-152x152.png" />
-    <link rel="apple-touch-icon" sizes="192x192" href="/static/icons/icon-192x192.png" />
-    <link rel="apple-touch-icon" sizes="512x512" href="/static/icons/icon-512x512.png" />
     <title>TailLeader</title>
+    <link rel="manifest" href="/static/manifest.json" />
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
-    <link rel="stylesheet" href="/static/styles.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <style>
-      .section-header a {
-        color: inherit;
-        text-decoration: underline;
-        text-decoration-color: #3b82f6;
-        text-decoration-thickness: 2px;
-        text-underline-offset: 6px;
-        transition: all 0.2s;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .section-header a:hover {
-        color: #3b82f6;
-        text-decoration-color: #1e40af;
-      }
-      .section-header a::after {
-        content: '→';
-        font-weight: 700;
-        transition: transform 0.2s;
-      }
-      .section-header a:hover::after {
-        transform: translateX(2px);
-      }
-      .feed-status {
-        display: flex;
-        gap: 12px;
-        padding: 8px 16px;
-        background: rgba(15, 23, 42, 0.5);
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        flex-wrap: wrap;
-      }
-      .feed-item {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 13px;
-        color: #e5e7eb;
-      }
-      .feed-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        animation: pulse 2s infinite;
-      }
-      .feed-dot.online {
-        background: #10b981;
-        box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
-      }
-      .feed-dot.offline {
-        background: #ef4444;
-        opacity: 0.6;
-        animation: none;
-      }
-      @keyframes pulse {
-        0%, 100% { opacity: 1; }
-        50% { opacity: 0.6; }
-      }
-      .map-container {
-        display: flex;
-        gap: 16px;
-        align-items: flex-start;
-      }
-      .map-wrapper {
-        flex: 1;
-        min-width: 0;
-      }
-      .status-card {
-        flex: 0 0 auto;
-        width: 200px;
-        height: 500px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        overflow-y: auto;
-      }
-      .status-card-section {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .status-card-label {
-        font-size: 11px;
-        text-transform: uppercase;
-        color: #94a3b8;
-        font-weight: 600;
-        letter-spacing: 0.5px;
-      }
-      .status-card-content {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .status-item {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 12px;
-        color: #e5e7eb;
-      }
-      .status-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        flex-shrink: 0;
-      }
-      .status-dot.online {
-        background: #10b981;
-        box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
-      }
-      .status-dot.offline {
-        background: #ef4444;
-      }
-      .system-stat-item {
-        display: flex;
-        justify-content: space-between;
-        font-size: 12px;
-        color: #e5e7eb;
-      }
-      .system-stat-icon {
-        font-size: 13px;
-        margin-right: 4px;
-      }
-      .pending-badge {
-        display: inline-block;
-        background: #3b82f6;
-        color: white;
-        padding: 2px 6px;
-        border-radius: 3px;
-        font-size: 11px;
-        font-weight: 600;
-      }
-      .status-card-spacer {
-        flex: 1;
-      }
-      .status-card-actions {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding-top: 8px;
-        border-top: 1px solid var(--border);
-      }
-      .status-card-actions button,
-      .status-card-actions a {
-        padding: 6px 8px;
-        background: #0f172a;
-        color: #e5e7eb;
-        border: 1px solid #334155;
-        border-radius: 4px;
-        cursor: pointer;
-        font-weight: 500;
-        text-decoration: none;
-        transition: all 0.2s;
-        font-size: 11px;
-        text-align: center;
-        display: block;
-      }
-      .status-card-actions button:hover,
-      .status-card-actions a:hover {
-        border-color: #3b82f6;
-        color: #3b82f6;
-      }
-      .status-card-actions button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-      @media (max-width: 1200px) {
-        .map-container {
-          flex-direction: column;
-        }
-        .status-card {
-          width: 100%;
-          height: auto;
-          flex-direction: row;
-          flex-wrap: wrap;
-        }
-        .status-card-section {
-          flex: 1;
-          min-width: 150px;
-        }
-        .status-card-spacer {
-          display: none;
-        }
-        .status-card-actions {
-          flex: 1 0 100%;
-          border-left: none;
-          border-top: 1px solid var(--border);
-        }
-      }
-      footer {
-        margin-top: 60px;
-        padding-top: 20px;
-        border-top: 1px solid #334155;
-        display: flex;
-        gap: 16px;
-        justify-content: center;
-        flex-wrap: wrap;
-        align-items: center;
-      }
-      footer button, footer a {
-        padding: 8px 16px;
-        background: #0f172a;
-        color: #e5e7eb;
-        border: 1px solid #334155;
-        border-radius: 6px;
-        cursor: pointer;
-        font-weight: 500;
-        text-decoration: none;
-        transition: all 0.2s;
-        font-size: 14px;
-      }
-      footer button:hover, footer a:hover {
-        border-color: #3b82f6;
-        color: #3b82f6;
-      }
-      footer button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-      .footer-divider {
-        width: 1px;
-        height: 20px;
-        background: #334155;
-      }
-      @media (max-width: 768px) {
-        .map-container {
-          flex-direction: column;
-        }
-        .status-card {
-          width: 100%;
-          height: auto;
-          flex-direction: row;
-          flex-wrap: wrap;
-        }
-        .status-card-section {
-          flex: 1;
-          min-width: 45%;
-        }
-        .system-stat-item {
-          font-size: 11px;
-        }
-        footer {
-          font-size: 12px;
-          gap: 8px;
-        }
-        footer button, footer a {
-          padding: 6px 12px;
-          font-size: 12px;
-        }
-      }
-    
-      /* Simple tooltip indicators - info icon next to headers */
-      th {
-        position: relative;
-      }
-      /* Last updated timestamp */
-      .last-updated {
-        font-size: 11px;
-        color: #64748b;
-        font-style: italic;
-        margin-top: 8px;
-      }
-      /* Aircraft count badge */
-      .aircraft-count {
-        display: inline-block;
-        background: #3b82f6;
-        color: white;
-        padding: 4px 10px;
-        border-radius: 12px;
-        font-size: 12px;
-        font-weight: 600;
-        margin-left: 8px;
-      }
-      /* All-Time Daily Records */
-      .records-grid {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 16px;
-      }
-      .records-card {
-        background: var(--bg-secondary, #1e293b);
-        border: 1px solid var(--border, #334155);
-        border-radius: 8px;
-        padding: 16px;
-      }
-      .records-card-title {
-        font-size: 16px;
-        font-weight: 700;
-        color: #e5e7eb;
-      }
-      .records-card-sub {
-        font-size: 12px;
-        color: #94a3b8;
-        margin: 4px 0 12px;
-      }
-      .records-rank {
-        color: #64748b;
-        font-weight: 600;
-      }
-      .records-rank.top {
-        color: #fbbf24;
-      }
-      .records-count {
-        text-align: right;
-        font-weight: 700;
-        color: #3b82f6;
-      }
-      @media (max-width: 768px) {
-        .records-grid {
-          grid-template-columns: 1fr;
-        }
-      }
-      /* Empty state message */
-      .empty-state {
-        text-align: center;
-        padding: 60px 20px;
-        color: #64748b;
-        font-size: 16px;
-        background: rgba(30, 41, 59, 0.3);
-        border-radius: 8px;
-        border: 2px dashed #334155;
-      }
-      .empty-state-icon {
-        font-size: 48px;
-        margin-bottom: 16px;
-        opacity: 0.5;
-      }
-    </style>
+    <link rel="apple-touch-icon" sizes="192x192" href="/static/icons/icon-192x192.png" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <link rel="stylesheet" href="/static/styles.css?v=2" />
+    <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script defer src="/static/common.js?v=2"></script>
+    <script defer src="/static/app.js?v=2"></script>
   </head>
   <body>
-    <div class="container">
-      <header>
-        <div class="header-content">
-          <h1>✈️ TailLeader</h1>
-          <p class="subtitle">ADS-B Aircraft Frequency Tracker</p>
+    <header class="top">
+      <h1><img src="/static/favicon.svg" alt="" width="26" height="26" />TailLeader</h1>
+      <p class="status" id="status" role="status"></p>
+    </header>
+
+    <main class="home">
+      <section class="map-area" id="mapArea" aria-label="Live map">
+        <div id="map"></div>
+        <div class="strip">
+          <ul class="feeds" id="feeds" aria-label="Feeds"></ul>
+          <dl class="stats">
+            <div><dt>Temp</dt><dd id="temp">–</dd></div>
+            <div><dt>CPU</dt><dd id="cpu">–</dd></div>
+            <div><dt>RAM</dt><dd id="ram">–</dd></div>
+            <div><dt>Tails</dt><dd id="known">–</dd></div>
+            <div><dt>Pending</dt><dd id="pending">–</dd></div>
+          </dl>
+          <button class="quiet map-toggle" id="mapToggle" aria-controls="map">Hide map</button>
         </div>
-      </header>
+      </section>
 
-      <main>
-        <section class="map-section" id="mapSection">
-          <button class="map-toggle-btn" id="mapToggleBtn" style="display: none;">
-            📍 Show Live Map
-          </button>
-          <div class="section-header">
-            <h2>Live Aircraft Map<span class="aircraft-count" id="aircraftCount">0</span></h2>
-            <p class="section-meta">Currently visible aircraft positions</p>
-            <p class="last-updated" id="mapLastUpdated">Last updated: --</p>
+      <section class="board-area" aria-labelledby="boardTitle">
+        <div class="head">
+          <h2 id="boardTitle">Leaderboard</h2>
+          <div class="seg" id="windows" role="group" aria-label="Time window">
+            <button data-window="24h" aria-pressed="true">24 hours</button>
+            <button data-window="30d" aria-pressed="false">30 days</button>
+            <button data-window="all" aria-pressed="false">All time</button>
           </div>
-          <div class="map-container">
-            <div class="map-wrapper">
-              <div id="map"></div>
-            </div>
-            <div class="status-card">
-              <div class="status-card-section">
-                <div class="status-card-label">Feed Status</div>
-                <div class="status-card-content" id="feedStatusCard"></div>
-              </div>
-              <div class="status-card-section">
-                <div class="status-card-label">System Info</div>
-                <div class="system-stat-item">
-                  <span><span class="system-stat-icon">🌡️</span>Temp</span>
-                  <span id="tempStat">--°C</span>
-                </div>
-                <div class="system-stat-item">
-                  <span><span class="system-stat-icon">💾</span>RAM</span>
-                  <span id="ramStat">--%</span>
-                </div>
-                <div class="system-stat-item">
-                  <span><span class="system-stat-icon">⚡</span>CPU</span>
-                  <span id="cpuStat">--%</span>
-                </div>
-              </div>
-              <div class="status-card-section">
-                <div class="status-card-label">Tail Lookups</div>
-                <div class="system-stat-item">
-                  <span>Known</span>
-                  <span id="lookupKnown">0</span>
-                </div>
-                <div class="system-stat-item">
-                  <span>Pending</span>
-                  <span class="pending-badge" id="lookupPending">0</span>
-                </div>
-              </div>
-              <div class="status-card-spacer"></div>
-              <div class="status-card-actions" id="statusCardActions">
-                <button class="system-control" id="restartServiceBtn" onclick="restartService()">🔄 Restart</button>
-                <button class="system-control" id="restartPiBtn" onclick="restartPi()">⚡ Reboot Pi</button>
-                <a href="https://github.com/fungiblemoose/TailLeader" target="_blank" rel="noopener">📦 GitHub</a>
-              </div>
-            </div>
-          </div>
-        </section>
+        </div>
+        <ol class="board" id="board"></ol>
+        <a class="more" id="allLink" href="/all-registrations?window=24h">All registrations</a>
+      </section>
 
-        <section class="chart-section">
-          <div class="section-header chart-header">
-            <div class="section-title">
-              <h2><a href="/all-registrations">Top Registrations</a></h2>
-              <p class="section-meta">Most frequently observed aircraft</p>
-              <p class="last-updated" id="chartLastUpdated">Last updated: --</p>
-            </div>
-            <div class="filters chart-filters">
-              <button data-window="24h" class="active">Last 24h</button>
-              <button data-window="30d">Last 30d</button>
-              <button data-window="all">All-time</button>
-            </div>
-          </div>
-          <div class="chart-wrapper">
-            <canvas id="topChart"></canvas>
-          </div>
-        </section>
+      <section class="records-area" aria-labelledby="recordsTitle">
+        <div class="head"><h2 id="recordsTitle">Record days</h2></div>
+        <div class="records">
+          <div><h3>Most planes</h3><ol id="mostPlanes"></ol></div>
+          <div><h3>Most types</h3><ol id="mostTypes"></ol></div>
+        </div>
+      </section>
 
-        <section class="records-section">
-          <div class="section-header">
-            <h2>🏆 All-Time Daily Records</h2>
-            <p class="section-meta">Your record-breaking days of plane spotting</p>
-            <p class="last-updated" id="recordsLastUpdated">Last updated: --</p>
-          </div>
-          <div class="records-grid">
-            <div class="records-card">
-              <div class="records-card-title">✈️ Most Planes Seen</div>
-              <div class="records-card-sub">Days with the most distinct aircraft</div>
-              <div class="table-wrapper">
-                <table>
-                  <thead>
-                    <tr>
-                      <th style="width: 40px;">#</th>
-                      <th>Date</th>
-                      <th style="text-align: right;">Planes</th>
-                    </tr>
-                  </thead>
-                  <tbody id="mostPlanesBody"></tbody>
-                </table>
-              </div>
-            </div>
-            <div class="records-card">
-              <div class="records-card-title">🛩️ Most Plane Types Seen</div>
-              <div class="records-card-sub">Days with the most distinct aircraft types</div>
-              <div class="table-wrapper">
-                <table>
-                  <thead>
-                    <tr>
-                      <th style="width: 40px;">#</th>
-                      <th>Date</th>
-                      <th style="text-align: right;">Types</th>
-                    </tr>
-                  </thead>
-                  <tbody id="mostTypesBody"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </section>
+      <section class="recent-area" aria-labelledby="recentTitle">
+        <div class="head"><h2 id="recentTitle">Recent sightings</h2></div>
+        <table class="recent">
+          <thead>
+            <tr><th>Time</th><th>Tail</th><th>Hex</th><th>Position</th><th class="num">Signal</th></tr>
+          </thead>
+          <tbody id="recent"></tbody>
+        </table>
+        <button class="more" id="recentMore" hidden>Show all 50</button>
+      </section>
+    </main>
 
-        <section class="table-section">
-          <div class="section-header">
-            <h2>Recent Sightings</h2>
-            <p class="section-meta">Latest 50 aircraft detections</p>
-          </div>
-          <div class="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Hex <span style="font-size: 10px; color: #94a3b8; font-weight: normal;">ℹ️</span></th>
-                  <th>Registration</th>
-                  <th>RSSI (dBm) <span style="font-size: 10px; color: #94a3b8; font-weight: normal;">ℹ️</span></th>
-                  <th>Latitude</th>
-                  <th>Longitude</th>
-                </tr>
-              </thead>
-              <tbody id="recentBody"></tbody>
-            </table>
-          </div>
-        </section>
-      </main>
-    </div>
-
-    <script src="/static/app.js"></script>
-    <script>
-      async function refreshFeedStatus() {
-        try {
-          const res = await fetch('/api/feed_status');
-          const status = await res.json();
-          const feedStatusCard = document.getElementById('feedStatusCard');
-          
-          feedStatusCard.innerHTML = Object.entries(status).map(([name, data]) => {
-            const dotClass = data.online ? 'online' : 'offline';
-            const platformName = name === 'fr24' ? 'FR24' : name === 'piaware' ? 'Piaware' : 'ADSBx';
-            return `
-              <div class="status-item">
-                <div class="status-dot ${dotClass}"></div>
-                <span>${platformName}</span>
-              </div>
-            `;
-          }).join('');
-        } catch (e) {
-          console.log('Feed status check failed:', e);
-        }
-      }
-
-      let systemControlsEnabled = false;
-
-      async function loadSystemControls() {
-        const actions = document.getElementById('statusCardActions');
-        if (!actions) return;
-        const controlButtons = actions.querySelectorAll('.system-control');
-        try {
-          const res = await fetch('/api/system_controls');
-          const data = await res.json();
-          systemControlsEnabled = Boolean(data.enabled);
-        } catch (e) {
-          systemControlsEnabled = false;
-        }
-        controlButtons.forEach(btn => {
-          btn.style.display = systemControlsEnabled ? 'block' : 'none';
-        });
-      }
-
-      function promptAdminKey(actionLabel) {
-        const key = window.prompt(`Enter admin key to ${actionLabel}:`);
-        if (!key || !key.trim()) {
-          return null;
-        }
-        return key.trim();
-      }
-
-      async function restartService() {
-        if (!confirm('Are you sure you want to restart the TailLeader service?')) return;
-        const adminKey = promptAdminKey('restart service');
-        if (!adminKey) return;
-        const btn = document.getElementById('restartServiceBtn');
-        btn.disabled = true;
-        btn.textContent = '⏳ Restarting...';
-        try {
-          const res = await fetch('/api/restart_service', {
-            method: 'POST',
-            headers: {
-              'x-tailleader-admin-key': adminKey
-            }
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            alert('Error: ' + (data.detail || data.message || `HTTP ${res.status}`));
-            btn.disabled = false;
-            btn.textContent = '🔄 Restart';
-            return;
-          }
-          if (data.status === 'success') {
-            alert('Service restart initiated. Page will refresh in a moment...');
-            setTimeout(() => location.reload(), 2000);
-          } else {
-            alert('Error: ' + data.message);
-            btn.disabled = false;
-            btn.textContent = '🔄 Restart';
-          }
-        } catch (e) {
-          alert('Error: ' + e.message);
-          btn.disabled = false;
-          btn.textContent = '🔄 Restart';
-        }
-      }
-
-      async function restartPi() {
-        if (!confirm('Are you sure you want to restart the Pi? You will lose connection.')) return;
-        const adminKey = promptAdminKey('reboot Pi');
-        if (!adminKey) return;
-        const btn = document.getElementById('restartPiBtn');
-        btn.disabled = true;
-        btn.textContent = '⏳ Rebooting...';
-        try {
-          const res = await fetch('/api/restart_pi', {
-            method: 'POST',
-            headers: {
-              'x-tailleader-admin-key': adminKey
-            }
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            alert('Error: ' + (data.detail || data.message || `HTTP ${res.status}`));
-            btn.disabled = false;
-            btn.textContent = '⚡ Reboot Pi';
-            return;
-          }
-          if (data.status === 'success') {
-            alert('Pi restart initiated. It will be offline for ~1 minute.');
-          } else {
-            alert('Error: ' + data.message);
-            btn.disabled = false;
-            btn.textContent = '⚡ Reboot Pi';
-          }
-        } catch (e) {
-          alert('Error: ' + e.message);
-          btn.disabled = false;
-          btn.textContent = '⚡ Reboot Pi';
-        }
-      }
-
-      // Initial feed status check
-      loadSystemControls();
-      refreshFeedStatus();
-      // Refresh feed status every 30 seconds
-      setInterval(refreshFeedStatus, 30000);
-
-      // Handle map toggle for mobile devices
-      function initMapToggle() {
-        const mapSection = document.getElementById('mapSection');
-        const mapToggleBtn = document.getElementById('mapToggleBtn');
-        
-        // Check if screen is small enough to show toggle button
-        function checkScreenSize() {
-          if (window.innerWidth <= 600) {
-            mapToggleBtn.style.display = 'block';
-            // Start with map hidden on very small screens
-            if (!mapSection.classList.contains('map-visible')) {
-              mapSection.classList.add('hidden-mobile');
-            }
-          } else {
-            mapToggleBtn.style.display = 'none';
-            mapSection.classList.remove('hidden-mobile');
-            mapSection.classList.remove('map-visible');
-          }
-        }
-        
-        // Toggle map visibility
-        mapToggleBtn.addEventListener('click', function() {
-          const isHidden = mapSection.classList.contains('hidden-mobile');
-          if (isHidden) {
-            mapSection.classList.remove('hidden-mobile');
-            mapSection.classList.add('map-visible');
-            mapToggleBtn.textContent = '📍 Hide Live Map';
-            // Force map to redraw when shown
-            if (typeof map !== 'undefined' && map) {
-              setTimeout(() => map.invalidateSize(), 100);
-            }
-          } else {
-            mapSection.classList.add('hidden-mobile');
-            mapSection.classList.remove('map-visible');
-            mapToggleBtn.textContent = '📍 Show Live Map';
-          }
-        });
-        
-        // Check on load
-        checkScreenSize();
-        
-        // Check on resize
-        window.addEventListener('resize', checkScreenSize);
-      }
-      
-      // Initialize map toggle after DOM is ready
-      initMapToggle();
-    </script>
+    <footer>
+      <a href="https://github.com/fungiblemoose/TailLeader" target="_blank" rel="noopener">GitHub</a>
+      <span id="controls" hidden>
+        <button class="quiet" data-restart="/api/restart_service">Restart TailLeader</button>
+        <button class="quiet" data-restart="/api/restart_pi">Reboot Pi</button>
+      </span>
+    </footer>
   </body>
 </html>
