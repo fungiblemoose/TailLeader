@@ -24,10 +24,13 @@ function startMap() {
     bounceAtZoomLimits: false,
   }).setView([39.8, -98.6], 4);
   map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 20,
+  // Needs no key. OpenStreetMap asks for this exact address, a visible credit and a
+  // Referer: https://operations.osmfoundation.org/policies/tiles/
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+    className: 'streets', // drawn light, turned dark in styles.css
+    maxZoom: 19,
+    referrerPolicy: 'strict-origin-when-cross-origin',
   }).addTo(map);
 
   const control = L.control({ position: 'topright' });

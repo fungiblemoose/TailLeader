@@ -118,13 +118,15 @@ footer a:hover { color: var(--text); text-decoration: underline; }
 .stats dd { color: var(--text); font-variant-numeric: tabular-nums; }
 .map-toggle { display: none; margin-left: auto; }
 
+.streets { filter: invert(1) hue-rotate(180deg) saturate(0.45) brightness(0.85) opacity(0.8); }
+
 .plane { cursor: pointer; display: grid; place-items: center; }
 .plane svg { width: 20px; height: 20px; fill: var(--accent-text); stroke: #0b1120; stroke-width: 0.8; }
 .plane:hover svg { fill: #fff; }
 .station svg { width: 22px; height: 22px; fill: #39ff14; stroke: #0b1120; stroke-width: 1; }
 
 .leaflet-container { font: inherit; }
-.leaflet-container .leaflet-control-attribution { background: rgb(11 17 32 / 0.75); color: var(--muted); font-size: 10px; }
+.leaflet-container .leaflet-control-attribution { background: rgb(11 17 32 / 0.75); color: var(--muted); font-size: 11px; }
 .leaflet-container .leaflet-control-attribution a { color: var(--muted); }
 .leaflet-touch .leaflet-bar, .leaflet-bar { border: 0; }
 .leaflet-bar a, .leaflet-bar a:hover, .map-button { background: var(--panel); color: var(--text); border-color: var(--line); }
