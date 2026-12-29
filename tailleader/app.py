@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .db import ensure_db, top_registrations, recent_events, day_records
 from .poller import run_poller
-from .poller import periodic_lookup_refresher
+from .lookups import run_lookups, waiting
 
 def load_config() -> dict:
     cfg_path = os.environ.get("TL_CONFIG", os.path.join(os.path.dirname(__file__), "config.yaml"))
@@ -112,8 +112,8 @@ async def startup():
     await ensure_db(db_path)
     # start poller
     asyncio.create_task(run_poller(config, db_path))
-    # start periodic tail lookup refresher
-    asyncio.create_task(periodic_lookup_refresher(db_path))
+    # start tail lookups
+    asyncio.create_task(run_lookups(db_path))
 
 @app.get("/api/top")
 async def api_top(window: str = Query("24h", pattern="^(24h|30d|all)$"), limit: int = 20):
@@ -514,16 +514,14 @@ async def api_stats():
 
 @app.get("/api/lookup_stats")
 async def api_lookup_stats():
-    """Return tail lookup stats: known tails in registry and pending seen aircraft without tails."""
+    """Return tail lookup stats: known tails in registry and aircraft waiting for a lookup."""
     import aiosqlite
-    from .poller import seen_aircraft
     known = 0
     async with aiosqlite.connect(db_path) as db:
         async with db.execute("SELECT COUNT(*) FROM aircraft_registry") as cur:
             row = await cur.fetchone()
             known = row[0] or 0
-    pending = sum(1 for _, (reg, *_rest) in seen_aircraft.items() if not reg)
-    return {"known": known, "pending": pending}
+    return {"known": known, "pending": waiting()}
 
 @app.get("/api/feed_status")
 async def api_feed_status():

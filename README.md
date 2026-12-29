@@ -121,7 +121,7 @@ To override, set `station.latitude`, `station.longitude`, and `station.name` in 
 | `GET /api/recent` | Recently seen aircraft |
 | `GET /api/live` | Aircraft currently in range |
 | `GET /api/stats` | Database and feed statistics |
-| `GET /api/lookup_stats` | Registration lookup cache stats |
+| `GET /api/lookup_stats` | Known tails, and planes waiting for a lookup |
 | `POST /api/restart_service` | Restart TailLeader (requires admin key) |
 | `POST /api/restart_pi` | Reboot the Pi (requires admin key) |
 
@@ -132,6 +132,12 @@ Restart/reboot endpoints are disabled by default. To enable:
 1. Set `admin.enable_system_controls: true` in config
 2. Set a strong `admin.api_key`
 3. Pass the key in the `x-tailleader-admin-key` request header
+
+## Tests
+
+```bash
+python3 -m unittest discover tests
+```
 
 ## License
 

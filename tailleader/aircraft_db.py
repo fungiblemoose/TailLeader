@@ -7,6 +7,11 @@ from typing import Optional, Tuple
 # In-memory cache: hex -> (registration, aircraft_type, manufacturer, icao_type)
 _cache = {}
 
+
+class LookupFailed(Exception):
+    """The lookup service gave no answer. This says nothing about the aircraft, so try again later."""
+
+
 def normalize_text(text: Optional[str]) -> Optional[str]:
     """Normalize text by converting to uppercase, replacing punctuation with spaces, and stripping whitespace."""
     if not text:
@@ -20,12 +25,13 @@ async def lookup_registration(hex_code: str) -> Optional[Tuple[str, Optional[str
     """
     Look up aircraft registration and type by ICAO hex code.
     Uses ADSBdb database API (free).
-    Returns: (registration, aircraft_type, manufacturer, icao_type) or None
+    Returns: (registration, aircraft_type, manufacturer, icao_type), or None if ADSBdb
+    answered that it doesn't know the aircraft. Raises LookupFailed if it didn't answer.
     """
     hex_code = hex_code.upper()
     
-    # Check cache first
-    if hex_code in _cache:
+    # Check cache first. It holds only aircraft that were found.
+    if get_cached_registration(hex_code):
         return _cache[hex_code]
     
     try:
@@ -33,10 +39,12 @@ async def lookup_registration(hex_code: str) -> Optional[Tuple[str, Optional[str
         url = f"https://api.adsbdb.com/v0/aircraft/{hex_code.lower()}"
         async with httpx.AsyncClient(timeout=3.0) as client:
             r = await client.get(url)
+            if r.status_code == 404:
+                return None
             if r.status_code == 200:
                 data = r.json()
                 # API returns nested structure: response.aircraft
-                aircraft = data.get('response', {}).get('aircraft', {})
+                aircraft = data['response'].get('aircraft') or {}
                 reg = aircraft.get('registration') or aircraft.get('regid')
                 if reg:
                     reg = reg.strip().upper()
@@ -47,14 +55,11 @@ async def lookup_registration(hex_code: str) -> Optional[Tuple[str, Optional[str
                     
                     result = (reg, aircraft_type, manufacturer, icao_type)
                     _cache[hex_code] = result
-                    print(f"Looked up {hex_code} -> {reg} ({manufacturer} {aircraft_type})")
                     return result
+                return None
     except Exception as e:
-        print(f"Lookup error for {hex_code}: {e}")
-    
-    # If lookup fails, cache None to avoid repeated lookups
-    _cache[hex_code] = None
-    return None
+        raise LookupFailed(f"{type(e).__name__}: {e}") from e
+    raise LookupFailed(f"HTTP {r.status_code}")
 
 def get_cached_registration(hex_code: str) -> Optional[str]:
     """Get registration from cache only (non-async). Returns just the registration string."""

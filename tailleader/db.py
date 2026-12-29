@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS aircraft_registry (
   normalized_type TEXT,  -- cached normalized display name
   last_updated INTEGER
 );
+
+-- Aircraft that the lookup service said it doesn't know, and when it said so
+CREATE TABLE IF NOT EXISTS lookup_misses (
+  hex TEXT PRIMARY KEY,
+  checked_at INTEGER NOT NULL
+);
 """
 
 async def ensure_db(db_path: str):
@@ -186,6 +192,32 @@ async def store_registration(db_path: str, hex_code: str, registration: str,
             (hex_code.upper(), registration.upper(), aircraft_type, manufacturer, icao_type, normalized, int(time.time()))
         )
         await db.commit()
+
+async def store_lookup_miss(db_path: str, hex_code: str):
+    """Remember that the lookup service doesn't know this aircraft."""
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO lookup_misses (hex, checked_at) VALUES (?, ?)",
+            (hex_code.upper(), int(time.time()))
+        )
+        await db.commit()
+
+async def recent_lookup_misses(db_path: str, since: int):
+    """(hex, checked_at) for aircraft the lookup service has said it doesn't know since then."""
+    async with aiosqlite.connect(db_path) as db:
+        async with db.execute("SELECT hex, checked_at FROM lookup_misses WHERE checked_at > ?", (since,)) as cur:
+            return await cur.fetchall()
+
+async def hexes_without_registration(db_path: str):
+    """Aircraft in the event log with no registry entry, most seen first."""
+    async with aiosqlite.connect(db_path) as db:
+        q = (
+            "SELECT e.hex FROM events e LEFT JOIN aircraft_registry ar "
+            "ON e.hex = ar.hex AND ar.registration != '' "
+            "WHERE ar.hex IS NULL GROUP BY e.hex ORDER BY COUNT(*) DESC"
+        )
+        async with db.execute(q) as cur:
+            return [row[0] for row in await cur.fetchall()]
 
 async def get_registration_for_hex(db_path: str, hex_code: str) -> Optional[str]:
     """Get registration for a hex code from the registry."""

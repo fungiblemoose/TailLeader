@@ -7,7 +7,8 @@ import yaml
 import os
 from typing import Optional
 from .db import insert_event
-from .aircraft_db import lookup_registration, get_cached_registration
+from .aircraft_db import get_cached_registration
+from .lookups import request_lookup
 
 # Global cache: hex -> (registration, last_rssi, last_lat, last_lon, last_track, last_observed_at)
 # Used to detect when an aircraft enters/leaves coverage
@@ -34,30 +35,6 @@ def normalize_registration(reg: Optional[str]) -> Optional[str]:
     if len(s) >= 2:
         return s
     return None
-
-async def lookup_and_cache(hex_id: str, db_path: Optional[str] = None):
-    """Background task to lookup and cache registration and aircraft type."""
-    try:
-        result = await lookup_registration(hex_id)
-        if result and db_path:
-            from .db import store_registration
-            reg, aircraft_type, manufacturer, icao_type = result
-            await store_registration(db_path, hex_id, reg, aircraft_type, manufacturer, icao_type)
-    except Exception:
-        pass
-
-async def periodic_lookup_refresher(db_path: str):
-    """Periodically retry tail lookups for aircraft without a known registration."""
-    while True:
-        try:
-            # collect hexes without registration
-            unknown_hexes = [hex_id for hex_id, (reg, *_rest) in seen_aircraft.items() if not reg]
-            # limit per cycle to avoid hammering the API
-            for hex_id in unknown_hexes[:20]:
-                asyncio.create_task(lookup_and_cache(hex_id, db_path))
-        except Exception:
-            pass
-        await asyncio.sleep(60)
 
 async def poll_once(config: dict, db_path: str):
     global seen_aircraft
@@ -106,14 +83,12 @@ async def poll_once(config: dict, db_path: str):
         track = ac.get("track") or ac.get("heading")  # Track/heading in degrees
         reg = normalize_registration(ac.get("reg")) or normalize_registration(ac.get("flight"))
         
-        # If no registration broadcast, try to look it up
-        if not reg:
-            cached_reg = get_cached_registration(hex_id)
-            if cached_reg:
-                reg = cached_reg
-            else:
-                # Async lookup (don't block the poller)
-                asyncio.create_task(lookup_and_cache(hex_id, db_path))
+        # The leaderboard needs a tail number even when the plane sends a callsign,
+        # so ask for one whenever it isn't known. This only queues; it never blocks.
+        cached_reg = get_cached_registration(hex_id)
+        if not cached_reg:
+            request_lookup(hex_id)
+        reg = reg or cached_reg
         
         # If we haven't seen this aircraft before, log arrival with registration
         if hex_id not in seen_aircraft:
