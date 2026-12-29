@@ -5,7 +5,7 @@ TailLeader is a lightweight FastAPI app that tracks ADS-B aircraft by tail numbe
 - **Backend:** FastAPI + SQLite (async via aiosqlite)
 - **Poller:** Reads ADS-B feed every 10s with session-based deduplication (10-min gap)
 - **Registry:** Resolves tail numbers via ADSBdb with local hex→registration cache
-- **Frontend:** Vanilla JS + Chart.js + Leaflet — no build step required
+- **Frontend:** Vanilla JS + Leaflet — no build step required
 
 ## Features
 
@@ -117,6 +117,8 @@ To override, set `station.latitude`, `station.longitude`, and `station.name` in 
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/top` | Top tail numbers by visit count |
+| `GET /api/all_registrations` | Every tail by visit count, with type (`window`, `limit`, `q` to search; totals in `X-Total-Count` and `X-Total-Sightings`) |
+| `GET /api/all_aircraft_types` | Aircraft types by visit count |
 | `GET /api/day_records` | All-time daily records: days with the most planes and most aircraft types |
 | `GET /api/recent` | Recently seen aircraft |
 | `GET /api/live` | Aircraft currently in range |

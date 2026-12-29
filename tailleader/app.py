@@ -4,7 +4,7 @@ import os
 import time
 import yaml
 from fastapi import FastAPI, Query, Request, HTTPException, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from .db import ensure_db, top_registrations, recent_events, day_records
 from .poller import run_poller
@@ -119,58 +119,63 @@ async def startup():
 async def api_top(window: str = Query("24h", pattern="^(24h|30d|all)$"), limit: int = 20):
     return await top_registrations(db_path, window, limit)
 
+# The registrations page needs the whole ranking (for totals, and so a search can
+# find any tail), but building it is a full join over events. Keep one copy per
+# window and refresh it at a pace that suits how fast that window moves.
+_RANKING_TTL = {"24h": 60.0, "30d": 300.0, "all": 900.0}  # seconds
+_ranking_cache: dict = {}
+_ranking_lock = asyncio.Lock()
+
+
+async def _registration_ranking(window: str):
+    """Every registration seen in the window, as (rank, tail, count, type)."""
+    import aiosqlite
+
+    async with _ranking_lock:
+        entry = _ranking_cache.get(window)
+        if entry and time.monotonic() - entry[0] < _RANKING_TTL[window]:
+            return entry[1]
+
+        days = {"24h": 1, "30d": 30}.get(window)
+        where, args = "", ()
+        if days:
+            where, args = "e.observed_at >= ? AND ", (int(time.time()) - days * 24 * 3600,)
+        q = (
+            "SELECT ar.registration as tail, COUNT(*) as c, MAX(ar.normalized_type) as ntype "
+            "FROM events e JOIN aircraft_registry ar ON e.hex = ar.hex "
+            f"WHERE {where}ar.registration IS NOT NULL AND ar.registration != '' "
+            "GROUP BY ar.registration ORDER BY c DESC, tail"
+        )
+        async with aiosqlite.connect(db_path) as db:
+            async with db.execute(q, args) as cur:
+                rows = await cur.fetchall()
+        ranking = [(i + 1, tail, c, ntype) for i, (tail, c, ntype) in enumerate(rows)]
+        _ranking_cache[window] = (time.monotonic(), ranking)
+        return ranking
+
+
 @app.get("/api/all_registrations")
 async def api_all_registrations(
     window: str = Query("all", pattern="^(24h|30d|all)$"),
     limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS),
+    q: str = Query("", max_length=40),
 ):
-    """Return all registrations for a given time window, ranked by frequency"""
-    import aiosqlite
+    """Registrations for a time window, ranked by frequency.
 
-    cache_key = ("all_registrations", window, limit)
-    cached = _report_cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    async with aiosqlite.connect(db_path) as db:
-        if window == "24h":
-            import time
-            since = int(time.time()) - 24 * 3600
-            q = (
-                "SELECT ar.registration as tail, COUNT(*) as c, MAX(ar.normalized_type) as ntype "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "WHERE e.observed_at >= ? AND ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (since, limit)) as cur:
-                rows = await cur.fetchall()
-        elif window == "30d":
-            import time
-            since = int(time.time()) - 30 * 24 * 3600
-            q = (
-                "SELECT ar.registration as tail, COUNT(*) as c, MAX(ar.normalized_type) as ntype "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "WHERE e.observed_at >= ? AND ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (since, limit)) as cur:
-                rows = await cur.fetchall()
-        else:  # all
-            q = (
-                "SELECT ar.registration as tail, COUNT(*) as c, MAX(ar.normalized_type) as ntype "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "WHERE ar.registration IS NOT NULL "
-                "GROUP BY ar.registration ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (limit,)) as cur:
-                rows = await cur.fetchall()
-
-        result = [dict(rank=i+1, registration=tail, count=c, normalized_type=ntype) for i, (tail, c, ntype) in enumerate(rows)]
-        _report_cache_set(cache_key, result)
-        return result
+    `q` keeps those whose tail or type contains it. The X-Total-* headers count
+    everything that matched, not only the rows returned.
+    """
+    ranking = await _registration_ranking(window)
+    needle = q.strip().upper()
+    if needle:
+        ranking = [r for r in ranking if needle in r[1] or needle in (r[3] or "").upper()]
+    return JSONResponse(
+        [dict(rank=n, registration=tail, count=c, normalized_type=t) for n, tail, c, t in ranking[:limit]],
+        headers={
+            "X-Total-Count": str(len(ranking)),
+            "X-Total-Sightings": str(sum(r[2] for r in ranking)),
+        },
+    )
 
 @app.get("/api/all_aircraft_types")
 async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$"), source: str = Query("events", pattern="^(events|registry)$"), limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS)):
@@ -385,84 +390,6 @@ async def api_backfill_normalized(
         await db.commit()
     
     return {"status": "ok", "processed": processed, "remaining": max(0, remaining - processed)}
-
-@app.get("/api/all_aircraft_types")
-async def api_all_aircraft_types(window: str = Query("all", pattern="^(24h|30d|all)$"), limit: int = Query(ALL_REPORT_MAX_ROWS, ge=1, le=ALL_REPORT_MAX_ROWS)):
-    """Return all aircraft types for a given time window, ranked by frequency"""
-    import aiosqlite
-    import time
-
-    cache_key = ("all_aircraft_types_v2", window, limit)
-    cached = _report_cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    async with aiosqlite.connect(db_path) as db:
-        if window == "24h":
-            since = int(time.time()) - 24 * 3600
-            q = (
-                "SELECT "
-                "CASE "
-                "  WHEN ar.manufacturer IS NOT NULL AND ar.aircraft_type IS NOT NULL "
-                "    THEN ar.manufacturer || ' ' || ar.aircraft_type "
-                "  WHEN ar.icao_type IS NOT NULL "
-                "    THEN ar.icao_type "
-                "  ELSE 'Unknown' "
-                "END as type_display, "
-                "COUNT(*) as c "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "WHERE e.observed_at >= ? "
-                "GROUP BY type_display "
-                "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (since, limit)) as cur:
-                rows = await cur.fetchall()
-        elif window == "30d":
-            since = int(time.time()) - 30 * 24 * 3600
-            q = (
-                "SELECT "
-                "CASE "
-                "  WHEN ar.manufacturer IS NOT NULL AND ar.aircraft_type IS NOT NULL "
-                "    THEN ar.manufacturer || ' ' || ar.aircraft_type "
-                "  WHEN ar.icao_type IS NOT NULL "
-                "    THEN ar.icao_type "
-                "  ELSE 'Unknown' "
-                "END as type_display, "
-                "COUNT(*) as c "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "WHERE e.observed_at >= ? "
-                "GROUP BY type_display "
-                "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (since, limit)) as cur:
-                rows = await cur.fetchall()
-        else:  # all
-            q = (
-                "SELECT "
-                "CASE "
-                "  WHEN ar.manufacturer IS NOT NULL AND ar.aircraft_type IS NOT NULL "
-                "    THEN ar.manufacturer || ' ' || ar.aircraft_type "
-                "  WHEN ar.icao_type IS NOT NULL "
-                "    THEN ar.icao_type "
-                "  ELSE 'Unknown' "
-                "END as type_display, "
-                "COUNT(*) as c "
-                "FROM events e "
-                "JOIN aircraft_registry ar ON e.hex = ar.hex "
-                "GROUP BY type_display "
-                "HAVING type_display != 'Unknown' "
-                "ORDER BY c DESC LIMIT ?"
-            )
-            async with db.execute(q, (limit,)) as cur:
-                rows = await cur.fetchall()
-
-        result = [dict(rank=i+1, aircraft_type=type_display, count=c) for i, (type_display, c) in enumerate(rows)]
-        _report_cache_set(cache_key, result)
-        return result
 
 @app.get("/api/recent")
 async def api_recent(limit: int = 50):

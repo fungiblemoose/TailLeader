@@ -1,652 +1,291 @@
-// Register service worker for PWA support
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/static/sw.js')
-      .then(registration => {
-        console.log('ServiceWorker registered:', registration.scope);
-      })
-      .catch(err => {
-        console.log('ServiceWorker registration failed:', err);
-      });
-  });
-}
+// ---- Live map ----
 
-let currentWindow = '24h';
-let chart;
+const GONE_AFTER = 60; // seconds without a signal before a plane leaves the map
+const PLANE = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5 11 7l7 3v1.4l-7-1.2v4.6l2.2 1.7v1L10 16.8l-3.2.7v-1L9 14.8v-4.6l-7 1.2V10l7-3z"/></svg>';
+const HOME = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 2.5 9.2h2V17h4v-4.5h3V17h4V9.2h2z"/></svg>';
+const narrow = matchMedia('(max-width: 599px)');
+
 let map;
-let aircraftMarkers = {};
-let showLabels = false;
+let framed = false;
+let labels = localStorage.getItem('labels') === 'on';
+const markers = new Map(); // hex -> Leaflet marker
+let station; // undefined until asked, then {latitude, longitude, name}
 
-// Configuration constants
-const TOUCH_TAP_TOLERANCE = 15;  // Tolerance in pixels for tap recognition on touch devices
-
-// Mapping of 3-letter ICAO airline codes to 2-letter FR24 codes
-const airlineMap = {
-  'AAL': 'AA', 'ABE': 'AB', 'ABX': 'AB', 'ACE': 'AC', 'ACA': 'AC', 'AIC': 'AI', 'AZA': 'AZ',
-  'BAW': 'BA', 'BBD': 'BD', 'BJS': 'BJ', 'BOX': 'BA', 'BUA': 'BA',
-  'CAL': 'UA', 'CCA': 'CA', 'CES': 'CE', 'CXA': 'CA', 'CHH': 'CH', 'CPA': 'CI', 'CIT': 'CI', 'CSN': 'CS', 'CTN': 'CT', 'CVA': 'CV',
-  'DAL': 'DL', 'DLH': 'LH', 'DNV': 'DN',
-  'EIN': 'EI', 'ELY': 'LY', 'EVA': 'BR',
-  'FDX': 'FX', 'FFT': 'F9', 'FLY': 'F3', 'FRU': 'FU',
-  'GJS': 'G4', 'GLF': 'GF',
-  'HAL': 'HA', 'HDA': 'HD',
-  'IBE': 'IB', 'ICE': 'FI', 'ICN': 'CI', 'INV': 'IN', 'IRA': 'IR',
-  'JAL': 'JL', 'JBU': 'B6', 'JIA': 'OH', 'JZA': 'ZE',
-  'KLM': 'KL', 'KLR': 'KL',
-  'LAI': 'LA', 'LAX': 'LA', 'LDM': 'LD', 'LNI': 'JT', 'LOT': 'LO', 'LUX': 'LX',
-  'MAL': 'MH', 'MAS': 'MH', 'MDA': 'MD', 'MEA': 'ME', 'MES': 'MS', 'MGX': 'MG',
-  'NAX': 'NA', 'NKS': 'NK', 'NAI': 'NA',
-  'OAL': 'OS', 'OKA': 'OK', 'ORL': 'OL', 'OXY': 'OX',
-  'PAL': 'PR', 'PEC': 'PE', 'PIA': 'PK',
-  'QFA': 'QF',
-  'RYR': 'FR', 'RZO': 'R2',
-  'SAB': 'SA', 'SAL': 'SQ', 'SAW': 'S7', 'SBE': 'SB', 'SBH': 'SB', 'SFJ': 'SF', 'SKW': 'OO', 'SLI': 'LS', 'SLK': 'BT', 'SOU': 'SO', 'SWA': 'WN', 'SWG': 'SW', 'SWR': 'SR', 'SYX': 'SY',
-  'TAI': 'CI', 'TAP': 'TP', 'TAR': 'TR', 'THA': 'TG', 'THL': 'TL', 'TVS': 'TV', 'TVF': 'TV', 'TWA': 'TW', 'TWE': 'TW',
-  'UAL': 'UA', 'UCA': 'UC', 'UIA': 'PS',
-  'VBY': 'VB', 'VLG': 'VL', 'VIR': 'VS',
-  'WAE': 'WA', 'WAW': 'WW', 'WDH': 'W2',
-  'XRJ': 'XR',
-  'ZZZ': 'ZZ'
-};
-
-// Convert 3-letter ICAO code to 2-letter FR24 code, preserving the flight number
-function convertToFR24Code(icaoCallsign) {
-  if (!icaoCallsign || icaoCallsign.length < 3) return icaoCallsign;
-  const code3 = icaoCallsign.substring(0, 3).toUpperCase();
-  const flightNumber = icaoCallsign.substring(3); // Keep everything after the first 3 chars
-  const fr24Code = airlineMap[code3] || code3.substring(0, 2);
-  return fr24Code + flightNumber;
-}
-
-async function fetchTop(window='24h') {
-  const res = await fetch(`/api/top?window=${window}&limit=20`);
-  return res.json();
-}
-
-async function fetchRecent() {
-  const res = await fetch(`/api/recent?limit=50`);
-  return res.json();
-}
-
-async function fetchLive() {
-  const res = await fetch(`/api/live`);
-  return res.json();
-}
-
-async function fetchStats() {
-  const res = await fetch(`/api/stats`);
-  return res.json();
-}
-
-async function fetchDayRecords() {
-  const res = await fetch(`/api/day_records?limit=10`);
-  return res.json();
-}
-
-async function fetchLookupStats() {
-  const res = await fetch(`/api/lookup_stats`);
-  return res.json();
-}
-
-function updateStats(stats) {
-  if (stats.temp_c !== null) {
-    document.getElementById('tempStat').textContent = `${stats.temp_c}°C`;
+function startMap() {
+  if (map || $('mapArea').classList.contains('map-off')) return;
+  if (!window.L) {
+    $('map').replaceChildren(note("The map didn't load", 'p'));
+    return;
   }
-  document.getElementById('ramStat').textContent = `${stats.memory_percent}%`;
-  document.getElementById('cpuStat').textContent = `${stats.cpu_percent}%`;
-}
-
-async function refreshLookupStatus() {
-  try {
-    const s = await fetchLookupStats();
-    const knownEl = document.getElementById('lookupKnown');
-    const pendEl = document.getElementById('lookupPending');
-    if (knownEl) knownEl.textContent = s.known ?? 0;
-    if (pendEl) pendEl.textContent = s.pending ?? 0;
-  } catch (_) {}
-}
-
-function initMap() {
-  // Initialize map centered on a default location (will auto-center on first aircraft)
-  // Enable touch interactions for iOS/iPad/Safari compatibility
   map = L.map('map', {
-    tap: true,  // Enable tap handler for mobile Safari
-    tapTolerance: TOUCH_TAP_TOLERANCE,  // Increase tap tolerance for touch devices
-    bounceAtZoomLimits: false  // Disable bounce animation that can cause issues on iOS
-  }).setView([39.8283, -98.5795], 4); // Center of US as default
-
-  // Use CartoDB dark matter tiles for a sleek look
+    // On a phone one finger scrolls the page and two move the map.
+    dragging: !(narrow.matches && matchMedia('(pointer: coarse)').matches),
+    scrollWheelZoom: true,
+    bounceAtZoomLimits: false,
+  }).setView([39.8, -98.6], 4);
+  map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
   L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://carto.com/attributions">CARTO</a>',
     subdomains: 'abcd',
-    maxZoom: 20
+    maxZoom: 20,
   }).addTo(map);
 
-  // Add label toggle button to map
-  const labelToggle = L.control({ position: 'topright' });
-  labelToggle.onAdd = function() {
-    const div = L.DomUtil.create('div', 'leaflet-bar leaflet-control leaflet-control-custom');
-    div.innerHTML = '<button id="labelToggle" style="background: white; border: none; padding: 8px 12px; cursor: pointer; font-size: 12px; font-weight: 500;">Show Labels</button>';
-    div.style.background = 'transparent';
-    div.style.border = 'none';
-    
-    // Prevent map interactions when clicking the button
-    L.DomEvent.disableClickPropagation(div);
-    L.DomEvent.disableScrollPropagation(div);
-    
-    return div;
+  const control = L.control({ position: 'topright' });
+  control.onAdd = () => {
+    const button = el('button', { className: 'map-button', textContent: 'Labels' });
+    button.setAttribute('aria-pressed', labels);
+    L.DomEvent.disableClickPropagation(button);
+    button.addEventListener('click', () => {
+      labels = !labels;
+      localStorage.setItem('labels', labels ? 'on' : 'off');
+      button.setAttribute('aria-pressed', labels);
+      markers.forEach(label);
+    });
+    return button;
   };
-  labelToggle.addTo(map);
-
-  // Handle label toggle with click events (Leaflet handles touch->click conversion)
-  setTimeout(() => {
-    const toggleBtn = document.getElementById('labelToggle');
-    const handleToggle = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showLabels = !showLabels;
-      toggleBtn.textContent = showLabels ? 'Hide Labels' : 'Show Labels';
-      // Update all existing markers
-      Object.entries(aircraftMarkers).forEach(([hex, marker]) => {
-        if (showLabels && marker.registration) {
-          marker.bindTooltip(marker.registration, { permanent: true, direction: 'right', offset: [8, 0], className: 'aircraft-tooltip' }).openTooltip();
-        } else {
-          marker.unbindTooltip();
-        }
-      });
-    };
-    // Single click listener - Leaflet's tap handler converts touch events to clicks
-    toggleBtn.addEventListener('click', handleToggle);
-  }, 100);
+  control.addTo(map);
+  new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+  if (station) addStation();
 }
 
-function updateMap(aircraft) {
-  const currentHexes = new Set();
-  
-  // Update aircraft count
-  const countEl = document.getElementById('aircraftCount');
-  if (countEl) {
-    countEl.textContent = aircraft.length;
-  }
-  
-  // Update last updated timestamp
-  const lastUpdatedEl = document.getElementById('mapLastUpdated');
-  if (lastUpdatedEl) {
-    const now = new Date();
-    lastUpdatedEl.textContent = `Last updated: ${now.toLocaleTimeString()}`;
-  }
-  
-  if (aircraft.length === 0) {
-    // Don't clear markers immediately - let stale count handle it
-    return;
-  }
+const text = (s) => document.createTextNode(s);
 
-  // Auto-center on first load if we have aircraft and station location
-  if (Object.keys(aircraftMarkers).length === 0 && aircraft.length > 0 && window.stationLocation) {
-    const validAircraft = aircraft.filter(a => a.lat && a.lon);
-    if (validAircraft.length > 0) {
-      const lats = validAircraft.map(a => a.lat);
-      const lons = validAircraft.map(a => a.lon);
-      
-      // Include station in bounds calculation
-      lats.push(window.stationLocation.lat);
-      lons.push(window.stationLocation.lon);
-      
-      // Create bounds that include all aircraft and station
-      const bounds = [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]];
-      
-      // Fit bounds to show all aircraft, then set center to station
-      map.fitBounds(bounds, { padding: [50, 50] });
-      
-      // After fitting bounds, set center back to station but keep the zoom level
-      const currentZoom = map.getZoom();
-      map.setView([window.stationLocation.lat, window.stationLocation.lon], currentZoom);
-      console.log('Map centered on station with zoom level:', currentZoom);
-    }
-  }
+function addStation() {
+  if (!map || station.latitude == null || station.longitude == null) return;
+  L.marker([station.latitude, station.longitude], {
+    icon: L.divIcon({ className: 'station', html: HOME, iconSize: [22, 22] }),
+    title: station.name,
+    zIndexOffset: 1000,
+  }).bindPopup(text(station.name)).addTo(map);
+  if (!framed) map.setView([station.latitude, station.longitude], 8, { animate: false });
+}
 
-  aircraft.forEach(ac => {
-    // Skip aircraft without valid coordinates
-    if (!ac.lat || !ac.lon || isNaN(ac.lat) || isNaN(ac.lon)) {
-      return;
-    }
-    
-    currentHexes.add(ac.hex);
-    const rotation = ac.track || 0; // Use track (heading) for rotation
-    
-    if (aircraftMarkers[ac.hex]) {
-      // Update existing marker position and rotation
-      aircraftMarkers[ac.hex].setLatLng([ac.lat, ac.lon]);
-      aircraftMarkers[ac.hex].staleCount = 0; // Reset stale count
-      const el = aircraftMarkers[ac.hex].getElement();
-      if (el) {
-        const svg = el.querySelector('svg');
-        if (svg) {
-          svg.style.transform = `rotate(${rotation}deg)`;
-        }
-      }
-    } else {
-      // Create new marker as a plane icon (rotation will be applied separately)
-      const icon = L.divIcon({
-        className: 'aircraft-marker',
-        html: `<div style="width:20px;height:20px;"><svg width="16" height="16" viewBox="0 0 20 20" style="transform: rotate(${rotation}deg); transform-origin: center;"><path d="M10 2 L11 7 L16 8 L17 9 L11 10 L11 15 L13 17 L13 18 L10 17 L7 18 L7 17 L9 15 L9 10 L3 9 L4 8 L9 7 L10 2 Z" fill="#3b82f6" stroke="#fff" stroke-width="0.8"/></svg></div>`,
-        iconSize: [16, 16],
-        iconAnchor: [10, 10]
-      });
-      
-      const marker = L.marker([ac.lat, ac.lon], { 
-        icon: icon,
-        interactive: true,  // Ensure marker is interactive on touch devices
-        bubblingMouseEvents: false  // Prevent event bubbling issues on touch devices
+function label(marker) {
+  marker.unbindTooltip();
+  if (labels && marker.name) {
+    marker.bindTooltip(text(marker.name), { permanent: true, direction: 'right', offset: [10, 0] });
+  }
+}
+
+function drawPlanes(planes) {
+  if (!map) return;
+  const here = new Set();
+  for (const p of planes) {
+    here.add(p.hex);
+    let marker = markers.get(p.hex);
+    if (!marker) {
+      marker = L.marker([p.lat, p.lon], {
+        icon: L.divIcon({ className: 'plane', html: PLANE, iconSize: [30, 30] }),
       }).addTo(map);
-      marker.registration = ac.registration;
-      marker.track = rotation;
-      
-      // Add click handler for marker - goes to live map page
-      // Leaflet automatically handles touch events as clicks
-      marker.on('click', (e) => {
-        L.DomEvent.stopPropagation(e);  // Prevent map click events
-        if (ac.registration) {
-          const trimmed = ac.registration.trim().toUpperCase();
-          const isFlightNumber = /^[A-Z]{2,3}\d/.test(trimmed);
-          let url;
-          if (isFlightNumber) {
-            const fr24Code = convertToFR24Code(trimmed);
-            url = `https://www.flightradar24.com/${fr24Code.toLowerCase()}`;
-          } else {
-            url = `https://www.flightradar24.com/${trimmed.toLowerCase()}`;
-          }
-          window.open(url, '_blank');
-        }
-      });
-      
-      // Add label if toggle is on
-      if (showLabels && ac.registration) {
-        marker.bindTooltip(ac.registration, { permanent: true, direction: 'right', offset: [8, 0], className: 'aircraft-tooltip' }).openTooltip();
-      }
-      
-      aircraftMarkers[ac.hex] = marker;
+      marker.on('click', () => { if (marker.name) window.open(liveUrl(marker.name), '_blank', 'noopener'); });
+      markers.set(p.hex, marker);
     }
-  });
-
-  // Don't remove markers immediately - let the server-side cache handle it
-  // Only remove if the aircraft hasn't been in the response for multiple cycles
-  Object.keys(aircraftMarkers).forEach(hex => {
-    if (!currentHexes.has(hex)) {
-      // Mark as stale but don't remove yet
-      if (!aircraftMarkers[hex].staleCount) {
-        aircraftMarkers[hex].staleCount = 1;
-      } else {
-        aircraftMarkers[hex].staleCount++;
-      }
-      
-      // Only remove after being stale for 20+ cycles (60 seconds at 3s refresh)
-      if (aircraftMarkers[hex].staleCount > 20) {
-        map.removeLayer(aircraftMarkers[hex]);
-        delete aircraftMarkers[hex];
-      }
-    } else {
-      // Reset stale count if aircraft reappears
-      if (aircraftMarkers[hex].staleCount) {
-        aircraftMarkers[hex].staleCount = 0;
-      }
+    marker.setLatLng([p.lat, p.lon]);
+    marker.getElement().firstChild.style.transform = `rotate(${p.track || 0}deg)`;
+    const name = (p.registration || '').trim().toUpperCase();
+    if (marker.name !== name) { // a tail can turn up after the plane does
+      marker.name = name;
+      marker.getElement().title = name || p.hex;
+      label(marker);
     }
-  });
-}
-
-function renderChart(data) {
-  const isMobile = window.innerWidth <= 768;
-  
-  // On mobile, only show top 5
-  const displayData = isMobile ? data.slice(0, 5) : data;
-  
-  const labels = displayData.map(d => d.registration || 'UNKNOWN');
-  const counts = displayData.map(d => d.count);
-  const ctx = document.getElementById('topChart');
-  if (!ctx) return;
-  if (chart) chart.destroy();
-  
-  chart = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels: labels,
-      datasets: [{ label: 'Top aircraft (tails)', data: counts, maxBarThickness: isMobile ? 50 : 36 }]
-    },
-    options: { 
-      responsive: true,
-      indexAxis: 'x', // Always vertical bars now
-      maintainAspectRatio: false,
-      layout: { padding: { left: isMobile ? 6 : 12, right: isMobile ? 6 : 12 } },
-      onClick: (event, elements) => {
-        if (elements.length > 0) {
-          const index = elements[0].index;
-          const label = labels[index];
-          const trimmed = label.trim().toUpperCase();
-          // Open aircraft data lookup page (not live map)
-          const url = `https://www.flightradar24.com/data/aircraft/${trimmed.toLowerCase()}`;
-          window.open(url, '_blank');
-        }
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: { enabled: true, position: 'nearest' }
-      },
-      scales: {
-        x: { 
-          ticks: { 
-            color: '#e5e7eb',
-            autoSkip: false,
-            maxRotation: 45,
-            minRotation: 45
-          },
-          grid: { display: false }
-        },
-        y: {
-          ticks: {
-            color: '#e5e7eb',
-            stepSize: 1,
-            callback: (value) => Number.isInteger(value) ? value : ''
-          },
-          grid: { color: 'rgba(255, 255, 255, 0.1)' }
-        }
-      }
-    }
-  });
-}
-
-function renderRecent(rows) {
-  const tbody = document.getElementById('recentBody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-  
-  // Show empty state if no rows
-  if (rows.length === 0) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="6" style="text-align: center; padding: 40px; color: #64748b; font-size: 14px;">✈️ No recent sightings available</td>';
-    tbody.appendChild(tr);
-    return;
   }
-  
-  for (const r of rows) {
-    const tr = document.createElement('tr');
-    const t = new Date(r.observed_at * 1000).toLocaleString();
-    const tail = r.tail || r.registration || '';
-    const trimmed = tail.trim().toUpperCase();
-    // Link to live map page for recent sightings.
-    // All feed-derived values below are inserted via textContent (or as element
-    // properties) to prevent stored DOM-XSS from spoofed registration/tail data.
-    const url = tail ? `https://www.flightradar24.com/${encodeURIComponent(trimmed.toLowerCase())}` : '';
-
-    const tdTime = document.createElement('td');
-    tdTime.textContent = t;
-
-    const tdHex = document.createElement('td');
-    tdHex.textContent = r.hex ?? '';
-
-    const tdTail = document.createElement('td');
-    if (tail) {
-      const a = document.createElement('a');
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener';
-      a.textContent = tail;
-      tdTail.appendChild(a);
-    }
-
-    const tdRssi = document.createElement('td');
-    tdRssi.textContent = r.rssi ?? '';
-
-    const tdLat = document.createElement('td');
-    tdLat.textContent = r.lat ?? '';
-
-    const tdLon = document.createElement('td');
-    tdLon.textContent = r.lon ?? '';
-
-    tr.append(tdTime, tdHex, tdTail, tdRssi, tdLat, tdLon);
-    tbody.appendChild(tr);
-  }
-}
-
-function formatRecordDate(dateStr) {
-  // dateStr is YYYY-MM-DD (UTC). Render as a friendly local-agnostic label.
-  const parts = (dateStr || '').split('-');
-  if (parts.length !== 3) return dateStr || '';
-  const d = new Date(Date.UTC(+parts[0], +parts[1] - 1, +parts[2]));
-  if (isNaN(d)) return dateStr;
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
-}
-
-function renderRecordRows(tbody, rows, unit) {
-  if (!tbody) return;
-  tbody.innerHTML = '';
-  if (!rows || rows.length === 0) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `<td colspan="3" style="text-align: center; padding: 24px; color: #64748b; font-size: 13px;">No records yet — keep spotting! ✈️</td>`;
-    tbody.appendChild(tr);
-    return;
-  }
-  rows.forEach((r, i) => {
-    const tr = document.createElement('tr');
-    const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1);
-    const rankClass = i < 3 ? 'records-rank top' : 'records-rank';
-    tr.innerHTML = `
-      <td class="${rankClass}">${medal}</td>
-      <td>${formatRecordDate(r.date)}</td>
-      <td class="records-count">${r.count.toLocaleString()}</td>`;
-    tbody.appendChild(tr);
+  markers.forEach((marker, hex) => {
+    if (!here.has(hex)) { marker.remove(); markers.delete(hex); }
   });
+
+  // Frame the first planes once, centred on the station when there is one.
+  if (framed || !planes.length || station === undefined) return;
+  framed = true;
+  const points = planes.map((p) => [p.lat, p.lon]);
+  if (station?.latitude != null && station.longitude != null) {
+    const { latitude: lat, longitude: lon } = station;
+    points.push([lat, lon], ...points.map(([a, b]) => [2 * lat - a, 2 * lon - b]));
+  }
+  map.fitBounds(points, { padding: [16, 16], maxZoom: 11, animate: false });
 }
 
-function renderDayRecords(data) {
-  renderRecordRows(document.getElementById('mostPlanesBody'), data && data.most_planes, 'planes');
-  renderRecordRows(document.getElementById('mostTypesBody'), data && data.most_types, 'types');
-  const el = document.getElementById('recordsLastUpdated');
-  if (el) el.textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
+let misses = 0;
+function status(kind, message) {
+  if ($('status').textContent !== message) $('status').textContent = message;
+  $('status').className = `status ${kind}`;
 }
 
-async function refreshDayRecords() {
+async function refreshLive() {
   try {
-    const data = await fetchDayRecords();
-    renderDayRecords(data);
+    const res = await api('/api/live');
+    const all = await res.json();
+    misses = 0;
+    // The server keeps a plane for 10 minutes after its last signal. Judge its age by
+    // the server's own clock, since this device's may be off.
+    const now = (Date.parse(res.headers.get('Date')) || Date.now()) / 1000;
+    const planes = all.filter((p) => now - p.last_seen <= GONE_AFTER);
+    drawPlanes(planes);
+    if (planes.length) {
+      status('ok', `${planes.length} ${planes.length === 1 ? 'plane' : 'planes'} now`);
+    } else {
+      const last = Math.max(0, ...all.map((p) => p.last_seen));
+      status('idle', last ? `No planes since ${clock(last)}` : 'No planes right now');
+    }
   } catch (e) {
-    console.log('Day records fetch failed:', e);
+    if (++misses > 1 || !$('status').textContent) status('bad', "Can't reach TailLeader");
+    throw e;
   }
 }
 
-async function refresh() {
-  const top = await fetchTop(currentWindow);
-  renderChart(top);
-  const recent = await fetchRecent();
-  renderRecent(recent);
-  
-  // Update chart last updated timestamp
-  const chartUpdatedEl = document.getElementById('chartLastUpdated');
-  if (chartUpdatedEl) {
-    const now = new Date();
-    chartUpdatedEl.textContent = `Last updated: ${now.toLocaleTimeString()}`;
-  }
+async function loadStation() {
+  try { station = await getJSON('/api/station'); } catch (e) { station = null; }
+  if (station) addStation();
 }
 
-async function refreshMap() {
-  const live = await fetchLive();
-  updateMap(live);
+// The map can be put away on a phone, and stays that way.
+function showMap(on) {
+  $('mapArea').classList.toggle('map-off', !on);
+  $('mapToggle').textContent = on ? 'Hide map' : 'Show map';
+  $('mapToggle').setAttribute('aria-expanded', on);
+  if (on) startMap();
+}
+$('mapToggle').addEventListener('click', () => {
+  const on = $('mapArea').classList.contains('map-off');
+  localStorage.setItem('map', on ? 'on' : 'off');
+  showMap(on);
+  if (on) refreshLive().catch(() => {});
+});
+narrow.addEventListener('change', () => showMap(!narrow.matches || localStorage.getItem('map') !== 'off'));
+
+// ---- Lists ----
+
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function when(t) {
+  const d = new Date(t * 1000);
+  const today = d.toDateString() === new Date().toDateString();
+  return today ? clock(t) : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock(t)}`;
 }
 
-async function refreshStats() {
-  const stats = await fetchStats();
-  updateStats(stats);
+// Redraw a list only when its data changed, so taps, focus and selection survive a refresh.
+const drawn = {};
+function draw(id, data, build) {
+  const key = JSON.stringify(data);
+  if (drawn[id] === key) return;
+  drawn[id] = key;
+  $(id).replaceChildren(...build());
+}
+function failed(id, ...cell) {
+  if (id in drawn) return; // keep showing the last good data
+  $(id).replaceChildren(cell[0] || note("Couldn't load this. Retrying."));
 }
 
-document.querySelectorAll('.filters button').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    currentWindow = btn.dataset.window;
-    refresh();
-  });
+let range = '24h';
+async function refreshBoard() {
+  const asked = range;
+  try {
+    const top = await getJSON(`/api/all_registrations?window=${asked}&limit=20`);
+    if (asked !== range) return;
+    draw('board', [asked, top], () => (top.length
+      ? top.map((r) => boardRow({
+        rank: r.rank, name: r.registration, type: r.normalized_type || '', count: r.count, href: historyUrl(r.registration),
+      }, top[0].count))
+      : [note('No tails in this window yet')]));
+  } catch (e) { failed('board'); throw e; }
+  finally { if (asked === range) $('board').removeAttribute('aria-busy'); }
+}
+segmented('windows', 'window', (w) => {
+  range = w;
+  $('allLink').href = `/all-registrations?window=${w}`;
+  $('board').setAttribute('aria-busy', 'true');
+  refreshBoard().catch((e) => console.warn(e.message));
 });
 
-// Initialize
-initMap();
-addStationMarker();
-initMapToggle();
-refresh();
-refreshMap();
-refreshStats();
-refreshLookupStatus();
-refreshDayRecords();
+let allRecent = false;
+let recent = [];
+const recentNote = (message) => el('tr', { className: 'note' }, el('td', { colSpan: 5, textContent: message }));
+function drawRecent() {
+  const rows = allRecent ? recent : recent.slice(0, 15);
+  $('recentMore').hidden = allRecent || recent.length <= rows.length;
+  $('recentMore').textContent = `Show all ${recent.length}`;
+  draw('recent', rows, () => (rows.length ? rows.map((r) => {
+    const tail = (r.tail || '').trim().toUpperCase();
+    const place = r.lat != null && r.lon != null ? `${r.lat.toFixed(3)}, ${r.lon.toFixed(3)}` : '';
+    const time = el('time', { textContent: when(r.observed_at), title: new Date(r.observed_at * 1000).toLocaleString() });
+    return el('tr', {},
+      el('td', { className: 'time' }, time),
+      el('td', { className: 'tail' }, tail ? link(isCallsign(tail) ? liveUrl(tail) : historyUrl(tail), { textContent: tail }) : '–'),
+      el('td', { className: 'hex', textContent: r.hex || '' }),
+      el('td', { className: 'place', textContent: place }),
+      el('td', { className: 'num', textContent: r.rssi != null ? `${r.rssi} dB` : '' }));
+  }) : [recentNote('No sightings yet')]));
+}
+async function refreshRecent() {
+  try { recent = await getJSON('/api/recent?limit=50'); } catch (e) { failed('recent', recentNote("Couldn't load this. Retrying.")); throw e; }
+  drawRecent();
+}
+$('recentMore').addEventListener('click', () => { allRecent = true; drawRecent(); });
 
-// Refresh data and map periodically
-setInterval(refresh, 15000);
-setInterval(refreshMap, 3000); // Update map more frequently for smooth movement
-setInterval(refreshStats, 5000); // Update system stats every 5 seconds
-setInterval(refreshLookupStatus, 7000); // Update lookup status periodically
-setInterval(refreshDayRecords, 60000); // Update daily records once a minute
-
-async function addStationMarker() {
+async function refreshRecords() {
   try {
-    const stationRes = await fetch('/api/station');
-    const station = await stationRes.json();
-    
-    if (station.latitude && station.longitude) {
-      // Create a neon green SVG house icon
-      const houseIcon = L.divIcon({
-        html: `
-          <svg width="16" height="16" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <filter id="neon-glow">
-                <feGaussianBlur stdDeviation="2" result="coloredBlur"/>
-                <feMerge>
-                  <feMergeNode in="coloredBlur"/>
-                  <feMergeNode in="SourceGraphic"/>
-                </feMerge>
-              </filter>
-            </defs>
-            <rect x="6" y="12" width="20" height="16" fill="#39ff14" filter="url(#neon-glow)" stroke="#00cc00" stroke-width="1.5" rx="2"/>
-            <polygon points="6,12 16,2 26,12" fill="none" stroke="#39ff14" stroke-width="2" stroke-linejoin="round" filter="url(#neon-glow)"/>
-            <rect x="14" y="16" width="4" height="8" fill="#00cc00" stroke="#39ff14" stroke-width="1" rx="1"/>
-            <circle cx="17.5" cy="20" r="0.8" fill="#39ff14"/>
-            <rect x="8" y="14" width="3" height="3" fill="#39ff14" opacity="0.7" rx="0.5"/>
-          </svg>
-        `,
-        iconSize: [16, 16],
-        iconAnchor: [8, 16],
-        popupAnchor: [0, -16],
-        className: 'station-marker'
-      });
-      
-      const stationMarker = L.marker([station.latitude, station.longitude], {
-        icon: houseIcon,
-        title: station.name
-      }).addTo(map);
-      
-      stationMarker.bindPopup(`<div style="text-align: center; font-weight: bold; color: #39ff14;">${station.name}</div>`);
-      
-      // Store station location globally for use in updateMap
-      window.stationLocation = { lat: station.latitude, lon: station.longitude };
-      console.log('Station location loaded:', window.stationLocation);
+    const data = await getJSON('/api/day_records?limit=10');
+    for (const [id, rows] of [['mostPlanes', data.most_planes], ['mostTypes', data.most_types]]) {
+      draw(id, rows, () => (rows.length ? rows.map((r) => el('li', {},
+        // The day is a plain date, so format it without shifting time zones.
+        el('span', { textContent: new Date(`${r.date}T00:00Z`).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) }),
+        el('b', { textContent: r.count.toLocaleString() }))) : [note('None yet')]));
     }
-  } catch (e) {
-    console.log('Could not load station marker:', e);
-  }
+  } catch (e) { failed('mostPlanes'); failed('mostTypes'); throw e; }
 }
 
-function initMapToggle() {
-  const mapToggleBtn = document.getElementById('mapToggleBtn');
-  const mapSection = document.getElementById('mapSection');
-  
-  if (!mapToggleBtn || !mapSection) {
-    console.log('Map toggle elements not found');
-    return;
-  }
-  
-  console.log('initMapToggle: Initializing map toggle button');
-  
-  // Track whether map is currently shown
-  let mapIsShown = false;
-  
-  // Check screen size and show/hide toggle button
-  function checkScreenSize() {
-    const isMobile = window.innerWidth <= 480; // Phone-only breakpoint (iPad starts at 768px+)
-    console.log('checkScreenSize:', { isMobile, width: window.innerWidth });
-    if (isMobile) {
-      mapToggleBtn.style.display = 'block';
-      // Hide map by default on mobile
-      if (!mapIsShown) {
-        mapSection.classList.add('hidden-mobile');
-        mapToggleBtn.textContent = '📍 Show Map';
-      }
-    } else {
-      mapToggleBtn.style.display = 'none';
-      // Always show map on desktop
-      mapSection.classList.remove('hidden-mobile');
-      mapIsShown = true;
-    }
-  }
-  
-  // Toggle map visibility
-  function toggleMap() {
-    mapIsShown = !mapIsShown;
-    console.log('Map toggle:', mapIsShown ? 'showing' : 'hiding');
-    
-    if (mapIsShown) {
-      mapSection.classList.remove('hidden-mobile');
-      mapToggleBtn.textContent = '📍 Hide Map';
-    } else {
-      mapSection.classList.add('hidden-mobile');
-      mapToggleBtn.textContent = '📍 Show Map';
-    }
-  }
-  
-  // Simple click handler for desktop
-  mapToggleBtn.addEventListener('click', toggleMap, false);
-  
-  // Touch handler - only respond to actual taps on the button itself
-  let touchIdentifier = null;
-  
-  mapToggleBtn.addEventListener('touchstart', (e) => {
-    // Only track if this is the first touch
-    if (touchIdentifier === null && e.touches.length === 1) {
-      touchIdentifier = e.touches[0].identifier;
-      console.log('Touch started on button');
-    }
-  }, { passive: true });
-  
-  mapToggleBtn.addEventListener('touchend', (e) => {
-    // Only respond if this is the same touch that started on the button
-    let touchFound = false;
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === touchIdentifier) {
-        touchFound = true;
-        break;
-      }
-    }
-    
-    if (touchFound) {
-      console.log('Touch ended on button - toggling map');
-      e.preventDefault();
-      e.stopPropagation();
-      toggleMap();
-    }
-    
-    // Reset touch tracking
-    touchIdentifier = null;
-  }, { passive: false });
-  
-  mapToggleBtn.addEventListener('touchcancel', (e) => {
-    // Reset tracking on cancel
-    touchIdentifier = null;
-  }, { passive: true });
-  
-  // Ensure button is interactive on touch devices
-  mapToggleBtn.style.webkitTouchCallout = 'none';
-  mapToggleBtn.style.webkitUserSelect = 'none';
-  mapToggleBtn.style.touchAction = 'manipulation';
-  mapToggleBtn.style.cursor = 'pointer';
-  mapToggleBtn.style.border = 'none';
-  mapToggleBtn.style.outline = 'none';
-  
-  // Check on load and resize
-  checkScreenSize();
-  window.addEventListener('resize', checkScreenSize);
+// ---- Station health ----
+
+const FEEDS = { fr24: 'FR24', piaware: 'PiAware', adsbexchange: 'ADSBx' };
+async function refreshFeeds() {
+  const feeds = await getJSON('/api/feed_status');
+  draw('feeds', feeds, () => Object.entries(feeds).map(([key, { online }]) =>
+    el('li', { className: online ? 'on' : 'off', textContent: `${FEEDS[key] || key}${online ? '' : ' off'}` })));
 }
+async function refreshStats() {
+  const s = await getJSON('/api/stats');
+  $('temp').textContent = s.temp_c != null ? `${Math.round(s.temp_c)}°C` : '–';
+  $('cpu').textContent = `${Math.round(s.cpu_percent)}%`;
+  $('ram').textContent = `${Math.round(s.memory_percent)}%`;
+}
+async function refreshLookups() {
+  const s = await getJSON('/api/lookup_stats');
+  $('known').textContent = s.known.toLocaleString();
+  $('pending').textContent = s.pending.toLocaleString();
+}
+
+// ---- Restart buttons, shown only when the server allows them ----
+
+async function loadControls() {
+  $('controls').hidden = !(await getJSON('/api/system_controls')).enabled;
+}
+document.querySelectorAll('[data-restart]').forEach((button) => button.addEventListener('click', async () => {
+  const name = button.textContent;
+  if (!confirm(`${name}?`)) return;
+  const key = prompt('Admin key')?.trim();
+  if (!key) return;
+  button.disabled = true;
+  button.textContent = 'Working…';
+  try {
+    const res = await fetch(button.dataset.restart, { method: 'POST', headers: { 'x-tailleader-admin-key': key } });
+    const data = await res.json();
+    if (!res.ok || data.status !== 'success') throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+    button.textContent = 'Restarting…'; // the status line at the top shows when it is back
+    setTimeout(() => { button.disabled = false; button.textContent = name; }, 60000);
+  } catch (e) {
+    alert(`${name} failed: ${e.message}`);
+    button.disabled = false;
+    button.textContent = name;
+  }
+}));
+
+// ---- Start ----
+
+showMap(!narrow.matches || localStorage.getItem('map') !== 'off');
+loadStation();
+loadControls().catch(() => {});
+every(5000, refreshLive);
+every(15000, refreshRecent);
+every(15000, refreshStats);
+every(60000, refreshBoard);
+every(60000, refreshFeeds);
+every(60000, refreshLookups);
+every(300000, refreshRecords);
