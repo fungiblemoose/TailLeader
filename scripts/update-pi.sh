@@ -11,6 +11,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/home/pi/tailleader}"
 SERVICE_NAME="${SERVICE_NAME:-tailleader}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8088/}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-45}"  # seconds
 
 # Raspberry Pi OS (Bookworm) has no `pip` or `pip3` on PATH for this user;
 # only `python3 -m pip` works. Resolve it rather than assuming.
@@ -55,18 +56,23 @@ echo "Restarting service..."
 sudo systemctl restart "$SERVICE_NAME"
 
 # Verify it genuinely came back rather than trusting the restart's exit code.
-sleep 3
-if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-  echo "ERROR: $SERVICE_NAME is not active after restart." >&2
-  sudo systemctl status "$SERVICE_NAME" --no-pager | head -20 >&2
-  exit 1
-fi
+# The app can take several seconds to answer on a Pi, so keep asking for a while.
+healthy() {
+  systemctl is-active --quiet "$SERVICE_NAME" || return 1
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL")" || true
+  [ "$code" = "200" ]
+}
 
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$HEALTH_URL" || echo 000)"
-if [ "$code" != "200" ]; then
-  echo "ERROR: health check on $HEALTH_URL returned $code (expected 200)." >&2
-  sudo journalctl -u "$SERVICE_NAME" -n 30 --no-pager >&2
-  exit 1
-fi
+code=none
+deadline=$((SECONDS + HEALTH_TIMEOUT))
+until healthy; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "ERROR: $SERVICE_NAME was not healthy after ${HEALTH_TIMEOUT}s (last answer from $HEALTH_URL: $code, expected 200)." >&2
+    sudo systemctl status "$SERVICE_NAME" --no-pager | head -20 >&2 || true
+    sudo journalctl -u "$SERVICE_NAME" -n 30 --no-pager >&2
+    exit 1
+  fi
+  sleep 1
+done
 
 echo "Done. $SERVICE_NAME active and healthy at ${after:0:7} (HTTP $code)."
